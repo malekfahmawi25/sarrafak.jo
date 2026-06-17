@@ -5,9 +5,12 @@ const os = require("node:os");
 const {
     authenticate,
     clearLoginFailures,
+    createClientRecord,
     createSession,
     deleteExpiredSecurityRecords,
     deleteSession,
+    findClients,
+    findTransactions,
     getSessionClient,
     isLoginBlocked,
     loginThrottleKeys,
@@ -28,6 +31,12 @@ const IS_PRODUCTION = process.env.NODE_ENV === "production";
 const COOKIE_NAME = IS_PRODUCTION ? "__Host-id" : "id";
 const ALLOW_SELF_DEPOSIT = process.env.ALLOW_SELF_DEPOSIT === "true";
 const TRUST_PROXY = process.env.TRUST_PROXY === "true";
+const ADMIN_ACCOUNT_NUMBERS = new Set(
+    (process.env.ADMIN_ACCOUNT_NUMBERS || "")
+        .split(",")
+        .map((accountNumber) => accountNumber.trim())
+        .filter(Boolean)
+);
 const activeLoginKeys = new Set();
 
 const configuredOrigins = (process.env.ALLOWED_ORIGINS || "")
@@ -176,8 +185,11 @@ function getClientIp(request) {
     return request.socket.remoteAddress || "unknown";
 }
 
-function capabilities() {
-    return { selfDeposit: ALLOW_SELF_DEPOSIT };
+function capabilities(client) {
+    return {
+        selfDeposit: ALLOW_SELF_DEPOSIT,
+        adminTools: Boolean(client && ADMIN_ACCOUNT_NUMBERS.has(client.accountNumber))
+    };
 }
 
 async function requireClient(request, response) {
@@ -192,6 +204,18 @@ async function requireClient(request, response) {
     }
 
     return { token, clientId: session.id, client: session.publicClient };
+}
+
+async function requireAdmin(request, response) {
+    const session = await requireClient(request, response);
+    if (!session) return null;
+
+    if (!capabilities(session.client).adminTools) {
+        sendJson(request, response, 403, { message: "لا تملك صلاحية استخدام أدوات الإدارة." });
+        return null;
+    }
+
+    return session;
 }
 
 async function handleLogin(request, response) {
@@ -247,7 +271,7 @@ async function handleLogin(request, response) {
 
         sendJson(request, response, 200, {
             client: sessionClient.publicClient,
-            capabilities: capabilities()
+            capabilities: capabilities(sessionClient.publicClient)
         }, {
             "Set-Cookie": sessionCookie(session.token, session.ttlSeconds)
         });
@@ -256,13 +280,40 @@ async function handleLogin(request, response) {
     }
 }
 
-async function handleApi(request, response, pathname) {
+function publicDatabaseError() {
+    return {
+        ok: false,
+        server: {
+            status: "ok",
+            environment: process.env.NODE_ENV || "development",
+            uptimeSeconds: Math.round(process.uptime())
+        },
+        database: {
+            status: "error",
+            connected: false
+        }
+    };
+}
+
+async function handleApi(request, response, pathname, searchParams) {
     if (request.method === "GET" && pathname === "/api/health") {
         try {
-            await query("SELECT 1");
-            sendJson(request, response, 200, { ok: true });
+            const result = await query("SELECT NOW() AS checked_at");
+            sendJson(request, response, 200, {
+                ok: true,
+                server: {
+                    status: "ok",
+                    environment: process.env.NODE_ENV || "development",
+                    uptimeSeconds: Math.round(process.uptime())
+                },
+                database: {
+                    status: "ok",
+                    connected: true,
+                    checkedAt: result.rows[0].checked_at
+                }
+            });
         } catch {
-            sendJson(request, response, 503, { ok: false });
+            sendJson(request, response, 503, publicDatabaseError());
         }
         return;
     }
@@ -296,9 +347,62 @@ async function handleApi(request, response, pathname) {
         if (session) {
             sendJson(request, response, 200, {
                 client: session.client,
-                capabilities: capabilities()
+                capabilities: capabilities(session.client)
             });
         }
+        return;
+    }
+
+    if (request.method === "GET" && pathname === "/api/admin/clients") {
+        const session = await requireAdmin(request, response);
+        if (!session) return;
+
+        const clients = await findClients(
+            searchParams.get("q") || searchParams.get("query") || "",
+            searchParams.get("limit") || 25
+        );
+        sendJson(request, response, 200, { clients });
+        return;
+    }
+
+    if (request.method === "POST" && pathname === "/api/admin/clients") {
+        const session = await requireAdmin(request, response);
+        if (!session) return;
+
+        try {
+            const body = await readJson(request);
+            const client = await createClientRecord(body);
+            sendJson(request, response, 201, { client });
+        } catch (error) {
+            if (error.message === "ACCOUNT_EXISTS") {
+                sendJson(request, response, 409, { message: "رقم الحساب مستخدم مسبقاً." });
+                return;
+            }
+            if (
+                error.message === "INVALID_CLIENT"
+                || error.message === "INVALID_ACCOUNT_NUMBER"
+                || error.message === "INVALID_CLIENT_NAME"
+                || error.message === "INVALID_CLIENT_PHONE"
+                || error.message === "PIN must contain between 4 and 12 digits."
+                || error.message === "Invalid opening balance."
+            ) {
+                sendJson(request, response, 400, { message: "بيانات العميل غير صحيحة." });
+                return;
+            }
+            throw error;
+        }
+        return;
+    }
+
+    if (request.method === "GET" && pathname === "/api/admin/transactions") {
+        const session = await requireAdmin(request, response);
+        if (!session) return;
+
+        const transactions = await findTransactions({
+            search: searchParams.get("q") || searchParams.get("query") || searchParams.get("accountNumber") || "",
+            limit: searchParams.get("limit") || 50
+        });
+        sendJson(request, response, 200, { transactions });
         return;
     }
 
@@ -385,7 +489,8 @@ const server = http.createServer(async (request, response) => {
     request.setTimeout(15_000, () => request.destroy());
 
     try {
-        const pathname = decodeURIComponent(new URL(request.url, `http://${request.headers.host || "localhost"}`).pathname);
+        const requestUrl = new URL(request.url, `http://${request.headers.host || "localhost"}`);
+        const pathname = decodeURIComponent(requestUrl.pathname);
 
         if (request.method === "OPTIONS" && pathname.startsWith("/api/")) {
             if (!originIsAllowed(request)) {
@@ -404,7 +509,7 @@ const server = http.createServer(async (request, response) => {
         }
 
         if (pathname.startsWith("/api/")) {
-            await handleApi(request, response, pathname);
+            await handleApi(request, response, pathname, requestUrl.searchParams);
         } else if (request.method === "GET" || request.method === "HEAD") {
             serveStatic(request, response, pathname);
         } else {

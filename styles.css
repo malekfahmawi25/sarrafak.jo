@@ -598,6 +598,93 @@ form label {
     font-size: 12px;
 }
 
+.admin-panel {
+    margin-top: 22px;
+    padding: 24px;
+}
+
+.admin-grid {
+    display: grid;
+    grid-template-columns: minmax(250px, 340px) 1fr;
+    gap: 22px;
+    align-items: start;
+}
+
+.admin-form,
+.database-viewer {
+    display: grid;
+    gap: 13px;
+}
+
+.admin-form h3,
+.database-viewer h3 {
+    margin: 0;
+    font-size: 15px;
+}
+
+.admin-form input,
+.search-form input {
+    width: 100%;
+    padding: 13px 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.035);
+    outline: none;
+}
+
+.admin-form input:focus,
+.search-form input:focus {
+    border-color: rgba(23, 213, 163, 0.7);
+    box-shadow: 0 0 0 4px rgba(23, 213, 163, 0.08);
+}
+
+.search-form {
+    display: grid;
+    gap: 10px;
+}
+
+.search-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 10px;
+}
+
+.viewer-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.viewer-columns section {
+    display: grid;
+    gap: 10px;
+}
+
+.result-list {
+    display: grid;
+    gap: 10px;
+}
+
+.result-item {
+    display: grid;
+    gap: 5px;
+    padding: 13px;
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.result-item strong {
+    font-size: 13px;
+}
+
+.result-item span,
+.result-item b {
+    color: var(--muted);
+    font-size: 11px;
+}
+
 .modal-backdrop {
     position: fixed;
     inset: 0;
@@ -758,6 +845,11 @@ form label {
     .dashboard-grid {
         grid-template-columns: 1fr;
     }
+
+    .admin-grid,
+    .viewer-columns {
+        grid-template-columns: 1fr;
+    }
 }
 
 @media (max-width: 580px) {
@@ -817,6 +909,10 @@ form label {
 
     .operation-card {
         min-height: 125px;
+    }
+
+    .search-row {
+        grid-template-columns: 1fr;
     }
 
     .toast {

@@ -13,6 +13,8 @@ const LOGIN_BLOCK_MINUTES = 15;
 const LOGIN_MAX_FAILURES = 5;
 const TRANSACTION_HISTORY_LIMIT = 50;
 const MAX_TRANSACTION_AMOUNT = 1_000_000;
+const MAX_CLIENT_LIST_LIMIT = 50;
+const MAX_TRANSACTION_LIST_LIMIT = 100;
 
 function envInteger(name, fallback, minimum, maximum) {
     const value = Number(process.env[name] || fallback);
@@ -35,6 +37,43 @@ function centsFromAmount(amount) {
         throw new Error("Invalid transaction amount.");
     }
     return BigInt(amount) * 100n;
+}
+
+function centsFromBalance(balance) {
+    if (!Number.isSafeInteger(balance) || balance < 0 || balance > MAX_TRANSACTION_AMOUNT) {
+        throw new Error("Invalid opening balance.");
+    }
+    return BigInt(balance) * 100n;
+}
+
+function validateAccountNumber(accountNumber) {
+    const value = String(accountNumber || "").trim();
+    if (!/^\d{4,32}$/.test(value)) {
+        throw new Error("INVALID_ACCOUNT_NUMBER");
+    }
+    return value;
+}
+
+function validateClientName(name) {
+    const value = String(name || "").trim();
+    if (value.length < 2 || value.length > 160) {
+        throw new Error("INVALID_CLIENT_NAME");
+    }
+    return value;
+}
+
+function validatePhone(phone) {
+    const value = String(phone || "").trim();
+    if (value.length < 7 || value.length > 32) {
+        throw new Error("INVALID_CLIENT_PHONE");
+    }
+    return value;
+}
+
+function clampLimit(rawLimit, fallback, maximum) {
+    const limit = Number(rawLimit || fallback);
+    if (!Number.isInteger(limit) || limit < 1) return fallback;
+    return Math.min(limit, maximum);
 }
 
 async function getPublicClient(clientId, executor = { query }) {
@@ -67,6 +106,114 @@ async function getPublicClient(clientId, executor = { query }) {
             date: transaction.created_at
         }))
     };
+}
+
+async function createClientRecord({ accountNumber, name, phone, pinCode, balance = 0 }) {
+    const cleanAccountNumber = validateAccountNumber(accountNumber);
+    const cleanName = validateClientName(name);
+    const cleanPhone = validatePhone(phone);
+    const pinHash = await hashPin(pinCode);
+    const openingBalanceCents = centsFromBalance(Number(balance || 0));
+    const clientId = randomUUID();
+
+    try {
+        await query(
+            `INSERT INTO clients (
+                id, account_number, pin_hash, name, phone, balance_cents
+             )
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [
+                clientId,
+                cleanAccountNumber,
+                pinHash,
+                cleanName,
+                cleanPhone,
+                openingBalanceCents.toString()
+            ]
+        );
+    } catch (error) {
+        if (error.code === "23505") {
+            throw new Error("ACCOUNT_EXISTS");
+        }
+        if (error.code === "23514" || error.message.startsWith("INVALID_")) {
+            throw new Error("INVALID_CLIENT");
+        }
+        throw error;
+    }
+
+    return getPublicClient(clientId);
+}
+
+async function findClients(search = "", rawLimit = 25) {
+    const limit = clampLimit(rawLimit, 25, MAX_CLIENT_LIST_LIMIT);
+    const queryText = String(search || "").trim();
+    const likeQuery = `%${queryText.replace(/[\\%_]/g, "\\$&")}%`;
+
+    const result = await query(
+        `SELECT id, account_number, name, phone, balance_cents, created_at, updated_at
+         FROM clients
+         WHERE $1 = ''
+            OR account_number ILIKE $2 ESCAPE '\\'
+            OR name ILIKE $2 ESCAPE '\\'
+            OR phone ILIKE $2 ESCAPE '\\'
+         ORDER BY updated_at DESC, created_at DESC
+         LIMIT $3`,
+        [queryText, likeQuery, limit]
+    );
+
+    return result.rows.map((client) => ({
+        id: client.id,
+        accountNumber: client.account_number,
+        name: client.name,
+        phone: client.phone,
+        balance: moneyFromCents(client.balance_cents),
+        createdAt: client.created_at,
+        updatedAt: client.updated_at
+    }));
+}
+
+async function findTransactions({ search = "", limit: rawLimit = 50 } = {}) {
+    const limit = clampLimit(rawLimit, 50, MAX_TRANSACTION_LIST_LIMIT);
+    const queryText = String(search || "").trim();
+    const values = [limit];
+    let searchFilter = "";
+
+    if (queryText) {
+        values.push(`%${queryText.replace(/[\\%_]/g, "\\$&")}%`);
+        searchFilter = `
+         WHERE clients.account_number ILIKE $2 ESCAPE '\\'
+            OR clients.name ILIKE $2 ESCAPE '\\'
+            OR clients.phone ILIKE $2 ESCAPE '\\'`;
+    }
+
+    const result = await query(
+        `SELECT
+            transactions.id,
+            clients.account_number,
+            clients.name,
+            transactions.type,
+            transactions.amount_cents,
+            transactions.balance_after_cents,
+            transactions.created_at
+         FROM transactions
+         JOIN clients ON clients.id = transactions.client_id
+         ${searchFilter}
+         ORDER BY transactions.created_at DESC
+         LIMIT $1`,
+        values
+    );
+
+    return result.rows.map((transaction) => ({
+        id: transaction.id,
+        accountNumber: transaction.account_number,
+        name: transaction.name,
+        type: transaction.type,
+        amount: moneyFromCents(transaction.amount_cents),
+        balanceAfter: transaction.balance_after_cents === null
+            ? null
+            : moneyFromCents(transaction.balance_after_cents),
+        date: transaction.created_at
+    }));
 }
 
 async function authenticate(accountNumber, pinCode) {
@@ -284,9 +431,12 @@ async function performTransaction(clientId, action, amount, idempotencyKey) {
 module.exports = {
     authenticate,
     clearLoginFailures,
+    createClientRecord,
     createSession,
     deleteExpiredSecurityRecords,
     deleteSession,
+    findClients,
+    findTransactions,
     getPublicClient,
     getSessionClient,
     isLoginBlocked,

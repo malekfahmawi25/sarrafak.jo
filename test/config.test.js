@@ -6,20 +6,27 @@ const vm = require("node:vm");
 
 const configSource = fs.readFileSync(path.join(__dirname, "..", "config.js"), "utf8");
 
-function apiOriginFor(hostname, protocol = "https:", port = "") {
-    const window = { location: { hostname, protocol, port } };
-    vm.runInNewContext(configSource, { window, Set });
+function apiOriginFor(hostname, protocol = "https:", port = "", search = "") {
+    const storage = new Map();
+    const window = {
+        location: { hostname, protocol, port, search },
+        localStorage: {
+            getItem: (key) => storage.get(key) || "",
+            setItem: (key, value) => storage.set(key, String(value))
+        }
+    };
+    vm.runInNewContext(configSource, { window, Set, URLSearchParams });
     return window.SARRAFAK_API_ORIGIN;
 }
 
-test("Live Server previews use the Render API", () => {
+test("Live Server previews use the local API", () => {
     assert.equal(
         apiOriginFor("127.0.0.1", "http:", "5500"),
-        "https://sarrafak-web.onrender.com"
+        "http://127.0.0.1:3000"
     );
     assert.equal(
         apiOriginFor("localhost", "http:", "5500"),
-        "https://sarrafak-web.onrender.com"
+        "http://localhost:3000"
     );
 });
 
@@ -36,4 +43,11 @@ test("GitHub Pages uses the Render API", () => {
 
 test("Render uses its own origin", () => {
     assert.equal(apiOriginFor("sarrafak-web.onrender.com"), "");
+});
+
+test("URL api parameter overrides the default backend", () => {
+    assert.equal(
+        apiOriginFor("127.0.0.1", "http:", "5500", "?api=https://custom-service.onrender.com/"),
+        "https://custom-service.onrender.com"
+    );
 });

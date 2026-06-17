@@ -11,11 +11,21 @@ function validateConnectionString(connectionString) {
     }
 
     const isRenderInternalHost = /^dpg-[a-z0-9-]+-a$/.test(databaseUrl.hostname);
-    if (isRenderInternalHost && process.env.RENDER !== "true") {
+    const isRunningOnRender = process.env.RENDER === "true"
+        || Boolean(process.env.RENDER_SERVICE_ID || process.env.RENDER_EXTERNAL_URL);
+    if (isRenderInternalHost && !isRunningOnRender) {
         throw new Error(
             "DATABASE_URL points to a Render internal hostname. Use a local PostgreSQL URL or the Render external URL outside Render."
         );
     }
+}
+
+function sslConfig() {
+    const sslMode = (process.env.DATABASE_SSL || "disable").toLowerCase();
+    if (sslMode === "disable") return undefined;
+    if (sslMode === "require") return { rejectUnauthorized: true };
+    if (sslMode === "no-verify") return { rejectUnauthorized: false };
+    throw new Error("DATABASE_SSL must be disable, require, or no-verify.");
 }
 
 function getPool() {
@@ -27,12 +37,9 @@ function getPool() {
     }
     validateConnectionString(connectionString);
 
-    const sslMode = (process.env.DATABASE_SSL || "disable").toLowerCase();
-    const ssl = sslMode === "require" ? { rejectUnauthorized: true } : undefined;
-
     pool = new Pool({
         connectionString,
-        ssl,
+        ssl: sslConfig(),
         max: Number(process.env.DATABASE_POOL_SIZE) || 10,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 5_000,

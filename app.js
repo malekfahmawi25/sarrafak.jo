@@ -28,6 +28,13 @@ const confirmTransaction = document.querySelector("#confirmTransaction");
 const toast = document.querySelector("#toast");
 const connectionStatus = document.querySelector("#connectionStatus");
 const connectionStatusText = document.querySelector("#connectionStatusText");
+const adminPanel = document.querySelector("#adminPanel");
+const addClientForm = document.querySelector("#addClientForm");
+const addClientError = document.querySelector("#addClientError");
+const databaseSearchForm = document.querySelector("#databaseSearchForm");
+const databaseSearch = document.querySelector("#databaseSearch");
+const clientResults = document.querySelector("#clientResults");
+const transactionResults = document.querySelector("#transactionResults");
 
 let currentClient = null;
 let currentAction = null;
@@ -35,6 +42,8 @@ let toastTimer = null;
 let capabilities = { selfDeposit: false };
 let transactionPending = false;
 let loginPending = false;
+let addClientPending = false;
+let adminDataLoaded = false;
 
 async function apiRequest(path, options = {}) {
   if (isUnconfiguredGitHubPages) {
@@ -90,15 +99,24 @@ function setConnectionStatus(isConnected) {
 
 function clearSession() {
   currentClient = null;
-  capabilities = { selfDeposit: false };
+  capabilities = { selfDeposit: false, adminTools: false };
+  adminDataLoaded = false;
+  adminPanel.classList.add("hidden");
 }
 
 function useSessionResult(result) {
   currentClient = result.client;
-  capabilities = result.capabilities || { selfDeposit: false };
+  capabilities = result.capabilities || { selfDeposit: false, adminTools: false };
   document
     .querySelector('[data-action="deposit"]')
     .classList.toggle("hidden", !capabilities.selfDeposit);
+  adminPanel.classList.toggle("hidden", !capabilities.adminTools);
+  if (capabilities.adminTools && !adminDataLoaded) {
+    adminDataLoaded = true;
+    loadDatabaseResults().catch(() => {
+      adminDataLoaded = false;
+    });
+  }
 }
 
 function formatMoney(amount) {
@@ -115,6 +133,15 @@ function formatDate(date) {
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(date));
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
 }
 
 function updateDashboard() {
@@ -270,6 +297,66 @@ async function performTransaction(amount) {
   }
 }
 
+function renderClients(clients) {
+  if (!clients.length) {
+    clientResults.innerHTML = '<div class="empty-state">لا توجد نتائج مطابقة</div>';
+    return;
+  }
+
+  clientResults.innerHTML = clients
+    .map(
+      (client) => `
+        <article class="result-item">
+          <strong>${escapeHtml(client.name)}</strong>
+          <span>حساب: ${escapeHtml(client.accountNumber)}</span>
+          <span>هاتف: ${escapeHtml(client.phone)}</span>
+          <b>${formatMoney(client.balance)} د.أ</b>
+        </article>
+      `,
+    )
+    .join("");
+}
+
+function renderTransactions(transactions) {
+  if (!transactions.length) {
+    transactionResults.innerHTML = '<div class="empty-state">لا توجد عمليات مطابقة</div>';
+    return;
+  }
+
+  transactionResults.innerHTML = transactions
+    .map((transaction) => {
+      const isDeposit = transaction.type === "deposit";
+      const balanceAfter =
+        transaction.balanceAfter === null
+          ? "غير متوفر"
+          : `${formatMoney(transaction.balanceAfter)} د.أ`;
+      return `
+        <article class="result-item">
+          <strong>${isDeposit ? "إيداع" : "سحب"} ${formatMoney(transaction.amount)} د.أ</strong>
+          <span>${escapeHtml(transaction.name)} - ${escapeHtml(transaction.accountNumber)}</span>
+          <span>${formatDate(transaction.date)}</span>
+          <b>الرصيد بعدها: ${balanceAfter}</b>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+async function loadDatabaseResults(query = "") {
+  if (!capabilities.adminTools) return;
+  const params = new URLSearchParams();
+  if (query) params.set("q", query);
+  const transactionParams = new URLSearchParams();
+  if (query) transactionParams.set("q", query);
+
+  const [clientsData, transactionsData] = await Promise.all([
+    apiRequest(`/api/admin/clients?${params.toString()}`),
+    apiRequest(`/api/admin/transactions?${transactionParams.toString()}`),
+  ]);
+  renderClients(clientsData.clients || []);
+  renderTransactions(transactionsData.transactions || []);
+}
+
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (loginPending) return;
@@ -334,6 +421,49 @@ quickAmounts.addEventListener("click", (event) => {
 transactionForm.addEventListener("submit", (event) => {
   event.preventDefault();
   performTransaction(Number(transactionAmount.value));
+});
+
+addClientForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!capabilities.adminTools || addClientPending) return;
+  addClientPending = true;
+  addClientError.textContent = "";
+  const submitButton = addClientForm.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
+
+  const body = {
+    accountNumber: document.querySelector("#newAccountNumber").value.trim(),
+    name: document.querySelector("#newClientName").value.trim(),
+    phone: document.querySelector("#newClientPhone").value.trim(),
+    pinCode: document.querySelector("#newClientPin").value.trim(),
+    balance: Number(document.querySelector("#newClientBalance").value || 0),
+  };
+
+  try {
+    const result = await apiRequest("/api/admin/clients", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    addClientForm.reset();
+    document.querySelector("#newClientBalance").value = "0";
+    showToast("تمت إضافة العميل", `تم إنشاء الحساب ${result.client.accountNumber}`);
+    await loadDatabaseResults(result.client.accountNumber);
+  } catch (error) {
+    addClientError.textContent = error.message;
+  } finally {
+    addClientPending = false;
+    submitButton.disabled = false;
+  }
+});
+
+databaseSearchForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await loadDatabaseResults(databaseSearch.value.trim());
+  } catch (error) {
+    clientResults.innerHTML = `<div class="empty-state">${escapeHtml(error.message)}</div>`;
+    transactionResults.innerHTML = '<div class="empty-state">تعذر تحميل العمليات</div>';
+  }
 });
 
 async function restoreSession() {
