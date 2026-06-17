@@ -7,25 +7,30 @@ const {
     clearLoginFailures,
     createClientRecord,
     createSession,
+    deleteClientRecord,
     deleteExpiredSecurityRecords,
     deleteSession,
     findClients,
     findTransactions,
+    getAdminClient,
     getSessionClient,
     isLoginBlocked,
+    listAdminClients,
     loginThrottleKeys,
     performTransaction,
     recordAuditEvent,
-    recordLoginFailure
+    recordLoginFailure,
+    updateClientRecord
 } = require("./banking");
 const { closePool, query } = require("./db");
 const { hashPrivateValue, normalizePin, validateSecurityConfig } = require("./security");
 
 const HOST = "0.0.0.0";
-const PORT = Number(process.env.PORT) || 4173;
+const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = __dirname;
 const QUICK_AMOUNTS = new Set([20, 50, 100, 200, 400, 600, 800, 1000]);
 const PUBLIC_FILES = new Set(["index.html", "app.js", "config.js", "styles.css"]);
+const APP_ROUTES = new Set(["/", "/admin/database", "/admin/clients"]);
 const IDEMPOTENCY_KEY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 const COOKIE_NAME = IS_PRODUCTION ? "__Host-id" : "id";
@@ -296,9 +301,15 @@ function publicDatabaseError() {
 }
 
 async function handleApi(request, response, pathname, searchParams) {
+    const adminClientMatch = pathname.match(/^\/api\/admin\/clients\/([^/]+)$/);
+
     if (request.method === "GET" && pathname === "/api/health") {
         try {
-            const result = await query("SELECT NOW() AS checked_at");
+            const result = await query(`
+                SELECT
+                    current_database() AS database_name,
+                    NOW() AS database_time
+            `);
             sendJson(request, response, 200, {
                 ok: true,
                 server: {
@@ -309,7 +320,8 @@ async function handleApi(request, response, pathname, searchParams) {
                 database: {
                     status: "ok",
                     connected: true,
-                    checkedAt: result.rows[0].checked_at
+                    name: result.rows[0].database_name,
+                    time: result.rows[0].database_time
                 }
             });
         } catch {
@@ -323,7 +335,7 @@ async function handleApi(request, response, pathname, searchParams) {
         return;
     }
 
-    if (request.method === "POST" && !requestIsTrustedAjax(request)) {
+    if (["POST", "PATCH", "DELETE"].includes(request.method) && !requestIsTrustedAjax(request)) {
         sendJson(request, response, 403, { message: "تعذر التحقق من مصدر الطلب." });
         return;
     }
@@ -357,11 +369,22 @@ async function handleApi(request, response, pathname, searchParams) {
         const session = await requireAdmin(request, response);
         if (!session) return;
 
-        const clients = await findClients(
-            searchParams.get("q") || searchParams.get("query") || "",
-            searchParams.get("limit") || 25
-        );
-        sendJson(request, response, 200, { clients });
+        try {
+            const result = await listAdminClients({
+                search: searchParams.get("q") || searchParams.get("query") || "",
+                minBalance: searchParams.get("minBalance") || "",
+                maxBalance: searchParams.get("maxBalance") || "",
+                page: searchParams.get("page") || 1,
+                limit: searchParams.get("limit") || 10
+            });
+            sendJson(request, response, 200, result);
+        } catch (error) {
+            if (error.message === "Invalid opening balance.") {
+                sendJson(request, response, 400, { message: "قيمة فلتر الرصيد غير صحيحة." });
+                return;
+            }
+            throw error;
+        }
         return;
     }
 
@@ -371,6 +394,10 @@ async function handleApi(request, response, pathname, searchParams) {
 
         try {
             const body = await readJson(request);
+            if (body.confirmPinCode !== undefined && body.pinCode !== body.confirmPinCode) {
+                sendJson(request, response, 400, { message: "الرقم السري وتأكيده غير متطابقين." });
+                return;
+            }
             const client = await createClientRecord(body);
             sendJson(request, response, 201, { client });
         } catch (error) {
@@ -391,6 +418,67 @@ async function handleApi(request, response, pathname, searchParams) {
             }
             throw error;
         }
+        return;
+    }
+
+    if (adminClientMatch && request.method === "GET") {
+        const session = await requireAdmin(request, response);
+        if (!session) return;
+
+        const client = await getAdminClient(decodeURIComponent(adminClientMatch[1]));
+        if (!client) {
+            sendJson(request, response, 404, { message: "العميل غير موجود." });
+            return;
+        }
+        sendJson(request, response, 200, { client });
+        return;
+    }
+
+    if (adminClientMatch && request.method === "PATCH") {
+        const session = await requireAdmin(request, response);
+        if (!session) return;
+
+        try {
+            const body = await readJson(request);
+            const client = await updateClientRecord(
+                decodeURIComponent(adminClientMatch[1]),
+                body,
+                session.clientId
+            );
+            if (!client) {
+                sendJson(request, response, 404, { message: "العميل غير موجود." });
+                return;
+            }
+            sendJson(request, response, 200, { client });
+        } catch (error) {
+            if (
+                error.message === "NO_CLIENT_UPDATES"
+                || error.message === "INVALID_ACCOUNT_NUMBER"
+                || error.message === "INVALID_CLIENT_NAME"
+                || error.message === "INVALID_CLIENT_PHONE"
+                || error.message === "Invalid opening balance."
+            ) {
+                sendJson(request, response, 400, { message: "بيانات التعديل غير صحيحة." });
+                return;
+            }
+            throw error;
+        }
+        return;
+    }
+
+    if (adminClientMatch && request.method === "DELETE") {
+        const session = await requireAdmin(request, response);
+        if (!session) return;
+
+        const client = await deleteClientRecord(
+            decodeURIComponent(adminClientMatch[1]),
+            session.clientId
+        );
+        if (!client) {
+            sendJson(request, response, 404, { message: "العميل غير موجود." });
+            return;
+        }
+        sendJson(request, response, 200, { ok: true, client });
         return;
     }
 
@@ -467,7 +555,10 @@ async function handleApi(request, response, pathname, searchParams) {
 }
 
 function serveStatic(request, response, pathname) {
-    const requestedPath = pathname === "/" ? "index.html" : pathname.slice(1);
+    let requestedPath = APP_ROUTES.has(pathname) ? "index.html" : pathname.slice(1);
+    if (requestedPath.startsWith("admin/")) {
+        requestedPath = requestedPath.slice("admin/".length);
+    }
     const filePath = path.resolve(ROOT_DIR, requestedPath);
 
     if (!PUBLIC_FILES.has(requestedPath) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
@@ -501,7 +592,7 @@ const server = http.createServer(async (request, response) => {
                 ...securityHeaders(request),
                 ...corsHeaders(request),
                 "Access-Control-Allow-Headers": "Content-Type, Idempotency-Key, X-Requested-With",
-                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
                 "Access-Control-Max-Age": "600"
             });
             response.end();

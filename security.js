@@ -19,6 +19,9 @@ function requireSecret(name) {
     if (value.length < 32) {
         throw new Error(`${name} must contain at least 32 characters.`);
     }
+    if (/replace-with|change-me|placeholder/i.test(value)) {
+        throw new Error(`${name} must be replaced with a real random secret.`);
+    }
     return value;
 }
 

@@ -14,6 +14,7 @@ const LOGIN_MAX_FAILURES = 5;
 const TRANSACTION_HISTORY_LIMIT = 50;
 const MAX_TRANSACTION_AMOUNT = 1_000_000;
 const MAX_CLIENT_LIST_LIMIT = 50;
+const DEFAULT_ADMIN_CLIENT_LIMIT = 10;
 const MAX_TRANSACTION_LIST_LIMIT = 100;
 
 function envInteger(name, fallback, minimum, maximum) {
@@ -76,11 +77,65 @@ function clampLimit(rawLimit, fallback, maximum) {
     return Math.min(limit, maximum);
 }
 
+function clampPage(rawPage) {
+    const page = Number(rawPage || 1);
+    if (!Number.isInteger(page) || page < 1) return 1;
+    return Math.min(page, 10_000);
+}
+
+function escapeLike(value) {
+    return String(value || "").trim().replace(/[\\%_]/g, "\\$&");
+}
+
+function publicAdminClient(client) {
+    return {
+        accountNumber: client.account_number,
+        name: client.name,
+        phone: client.phone,
+        balance: moneyFromCents(client.balance_cents),
+        createdAt: client.created_at,
+        updatedAt: client.updated_at,
+        status: client.deleted_at ? "deleted" : "active"
+    };
+}
+
+function adminClientFilters({ search = "", minBalance = "", maxBalance = "" } = {}) {
+    const filters = ["deleted_at IS NULL"];
+    const values = [];
+    const queryText = String(search || "").trim();
+
+    if (queryText) {
+        values.push(`%${escapeLike(queryText)}%`);
+        filters.push(`(
+            account_number ILIKE $${values.length} ESCAPE '\\'
+            OR name ILIKE $${values.length} ESCAPE '\\'
+            OR phone ILIKE $${values.length} ESCAPE '\\'
+        )`);
+    }
+
+    if (minBalance !== "" && minBalance !== null && minBalance !== undefined) {
+        const minCents = centsFromBalance(Number(minBalance));
+        values.push(minCents.toString());
+        filters.push(`balance_cents >= $${values.length}`);
+    }
+
+    if (maxBalance !== "" && maxBalance !== null && maxBalance !== undefined) {
+        const maxCents = centsFromBalance(Number(maxBalance));
+        values.push(maxCents.toString());
+        filters.push(`balance_cents <= $${values.length}`);
+    }
+
+    return {
+        whereSql: filters.join(" AND "),
+        values
+    };
+}
+
 async function getPublicClient(clientId, executor = { query }) {
     const clientResult = await executor.query(
         `SELECT id, account_number, name, phone, balance_cents
          FROM clients
-         WHERE id = $1`,
+         WHERE id = $1 AND deleted_at IS NULL`,
         [clientId]
     );
     const client = clientResult.rows[0];
@@ -147,15 +202,18 @@ async function createClientRecord({ accountNumber, name, phone, pinCode, balance
 async function findClients(search = "", rawLimit = 25) {
     const limit = clampLimit(rawLimit, 25, MAX_CLIENT_LIST_LIMIT);
     const queryText = String(search || "").trim();
-    const likeQuery = `%${queryText.replace(/[\\%_]/g, "\\$&")}%`;
+    const likeQuery = `%${escapeLike(queryText)}%`;
 
     const result = await query(
         `SELECT id, account_number, name, phone, balance_cents, created_at, updated_at
          FROM clients
-         WHERE $1 = ''
-            OR account_number ILIKE $2 ESCAPE '\\'
-            OR name ILIKE $2 ESCAPE '\\'
-            OR phone ILIKE $2 ESCAPE '\\'
+         WHERE deleted_at IS NULL
+           AND (
+                $1 = ''
+                OR account_number ILIKE $2 ESCAPE '\\'
+                OR name ILIKE $2 ESCAPE '\\'
+                OR phone ILIKE $2 ESCAPE '\\'
+           )
          ORDER BY updated_at DESC, created_at DESC
          LIMIT $3`,
         [queryText, likeQuery, limit]
@@ -172,6 +230,156 @@ async function findClients(search = "", rawLimit = 25) {
     }));
 }
 
+async function listAdminClients({
+    search = "",
+    minBalance = "",
+    maxBalance = "",
+    page: rawPage = 1,
+    limit: rawLimit = DEFAULT_ADMIN_CLIENT_LIMIT
+} = {}) {
+    const page = clampPage(rawPage);
+    const limit = clampLimit(rawLimit, DEFAULT_ADMIN_CLIENT_LIMIT, MAX_CLIENT_LIST_LIMIT);
+    const offset = (page - 1) * limit;
+    const filters = adminClientFilters({ search, minBalance, maxBalance });
+
+    const countResult = await query(
+        `SELECT COUNT(*)::INTEGER AS total_count,
+                COALESCE(SUM(balance_cents), 0)::TEXT AS total_balance_cents,
+                MAX(updated_at) AS last_updated_at
+         FROM clients
+         WHERE ${filters.whereSql}`,
+        filters.values
+    );
+
+    const values = [...filters.values, limit, offset];
+    const limitParam = values.length - 1;
+    const offsetParam = values.length;
+    const clientsResult = await query(
+        `SELECT account_number, name, phone, balance_cents, created_at, updated_at, deleted_at
+         FROM clients
+         WHERE ${filters.whereSql}
+         ORDER BY updated_at DESC, created_at DESC
+         LIMIT $${limitParam} OFFSET $${offsetParam}`,
+        values
+    );
+
+    const total = countResult.rows[0]?.total_count || 0;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+
+    return {
+        clients: clientsResult.rows.map(publicAdminClient),
+        pagination: {
+            page,
+            limit,
+            total,
+            totalPages,
+            hasNextPage: page < totalPages,
+            hasPreviousPage: page > 1
+        },
+        summary: {
+            totalClients: total,
+            totalBalance: moneyFromCents(countResult.rows[0]?.total_balance_cents || 0),
+            lastUpdatedAt: countResult.rows[0]?.last_updated_at || null
+        }
+    };
+}
+
+async function getAdminClient(accountNumber) {
+    const cleanAccountNumber = validateAccountNumber(accountNumber);
+    const result = await query(
+        `SELECT account_number, name, phone, balance_cents, created_at, updated_at, deleted_at
+         FROM clients
+         WHERE account_number = $1 AND deleted_at IS NULL`,
+        [cleanAccountNumber]
+    );
+    return result.rows[0] ? publicAdminClient(result.rows[0]) : null;
+}
+
+async function updateClientRecord(accountNumber, { name, phone, balance } = {}, actorClientId = null) {
+    const cleanAccountNumber = validateAccountNumber(accountNumber);
+    const updates = [];
+
+    if (name !== undefined) {
+        updates.push({ column: "name", value: validateClientName(name) });
+    }
+    if (phone !== undefined) {
+        updates.push({ column: "phone", value: validatePhone(phone) });
+    }
+    if (balance !== undefined) {
+        updates.push({ column: "balance_cents", value: centsFromBalance(Number(balance)).toString() });
+    }
+    if (!updates.length) {
+        throw new Error("NO_CLIENT_UPDATES");
+    }
+
+    return withTransaction(async (client) => {
+        const existing = await client.query(
+            `SELECT id, account_number, name, phone, balance_cents
+             FROM clients
+             WHERE account_number = $1 AND deleted_at IS NULL
+             FOR UPDATE`,
+            [cleanAccountNumber]
+        );
+        const current = existing.rows[0];
+        if (!current) return null;
+
+        const values = updates.map((item) => item.value);
+        values.push(cleanAccountNumber);
+        const accountParam = values.length;
+        const setSql = updates
+            .map((item, index) => `${item.column} = $${index + 1}`)
+            .join(", ");
+
+        const updated = await client.query(
+            `UPDATE clients
+             SET ${setSql}, updated_at = NOW()
+             WHERE account_number = $${accountParam} AND deleted_at IS NULL
+             RETURNING account_number, name, phone, balance_cents, created_at, updated_at, deleted_at`,
+            values
+        );
+
+        await recordAuditEvent(current.id, "admin_client_updated", {
+            actorClientId,
+            accountNumber: cleanAccountNumber,
+            fields: updates.map((item) => item.column)
+        }, client);
+
+        return publicAdminClient(updated.rows[0]);
+    });
+}
+
+async function deleteClientRecord(accountNumber, actorClientId = null) {
+    const cleanAccountNumber = validateAccountNumber(accountNumber);
+
+    return withTransaction(async (client) => {
+        const existing = await client.query(
+            `SELECT id, account_number, name, phone, balance_cents, created_at, updated_at, deleted_at
+             FROM clients
+             WHERE account_number = $1 AND deleted_at IS NULL
+             FOR UPDATE`,
+            [cleanAccountNumber]
+        );
+        const current = existing.rows[0];
+        if (!current) return null;
+
+        await client.query("DELETE FROM sessions WHERE client_id = $1", [current.id]);
+        const deleted = await client.query(
+            `UPDATE clients
+             SET deleted_at = NOW(), updated_at = NOW()
+             WHERE id = $1 AND deleted_at IS NULL
+             RETURNING account_number, name, phone, balance_cents, created_at, updated_at, deleted_at`,
+            [current.id]
+        );
+
+        await recordAuditEvent(current.id, "admin_client_deleted", {
+            actorClientId,
+            accountNumber: cleanAccountNumber
+        }, client);
+
+        return publicAdminClient(deleted.rows[0]);
+    });
+}
+
 async function findTransactions({ search = "", limit: rawLimit = 50 } = {}) {
     const limit = clampLimit(rawLimit, 50, MAX_TRANSACTION_LIST_LIMIT);
     const queryText = String(search || "").trim();
@@ -179,11 +387,16 @@ async function findTransactions({ search = "", limit: rawLimit = 50 } = {}) {
     let searchFilter = "";
 
     if (queryText) {
-        values.push(`%${queryText.replace(/[\\%_]/g, "\\$&")}%`);
+        values.push(`%${escapeLike(queryText)}%`);
         searchFilter = `
-         WHERE clients.account_number ILIKE $2 ESCAPE '\\'
-            OR clients.name ILIKE $2 ESCAPE '\\'
-            OR clients.phone ILIKE $2 ESCAPE '\\'`;
+         WHERE clients.deleted_at IS NULL
+           AND (
+                clients.account_number ILIKE $2 ESCAPE '\\'
+                OR clients.name ILIKE $2 ESCAPE '\\'
+                OR clients.phone ILIKE $2 ESCAPE '\\'
+           )`;
+    } else {
+        searchFilter = "WHERE clients.deleted_at IS NULL";
     }
 
     const result = await query(
@@ -220,7 +433,7 @@ async function authenticate(accountNumber, pinCode) {
     const result = await query(
         `SELECT id, pin_hash
          FROM clients
-         WHERE account_number = $1`,
+         WHERE account_number = $1 AND deleted_at IS NULL`,
         [accountNumber]
     );
     const client = result.rows[0];
@@ -366,7 +579,7 @@ async function performTransaction(clientId, action, amount, idempotencyKey) {
         const accountResult = await client.query(
             `SELECT balance_cents
              FROM clients
-             WHERE id = $1
+             WHERE id = $1 AND deleted_at IS NULL
              FOR UPDATE`,
             [clientId]
         );
@@ -433,15 +646,19 @@ module.exports = {
     clearLoginFailures,
     createClientRecord,
     createSession,
+    deleteClientRecord,
     deleteExpiredSecurityRecords,
     deleteSession,
     findClients,
     findTransactions,
+    getAdminClient,
     getPublicClient,
     getSessionClient,
     isLoginBlocked,
+    listAdminClients,
     loginThrottleKeys,
     performTransaction,
     recordAuditEvent,
-    recordLoginFailure
+    recordLoginFailure,
+    updateClientRecord
 };

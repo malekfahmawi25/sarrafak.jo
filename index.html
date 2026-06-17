@@ -23,6 +23,17 @@
                 </span>
             </a>
 
+            <nav class="top-nav hidden" id="topNav" aria-label="التنقل الرئيسي">
+                <a class="nav-link" href="/" data-route="/">
+                    <span>⌂</span>
+                    لوحة التحكم
+                </a>
+                <a class="nav-link hidden" id="adminNavLink" href="/admin/database" data-route="/admin/database">
+                    <span>▦</span>
+                    إدارة قاعدة البيانات
+                </a>
+            </nav>
+
             <div class="topbar-actions">
                 <span class="secure-pill" id="connectionStatus"><span class="status-dot"></span>
                     <span id="connectionStatusText">جاري فحص الاتصال</span>
@@ -74,8 +85,7 @@
                     <label for="pinCode">الرقم السري</label>
                     <div class="input-wrap">
                         <input id="pinCode" type="password" inputmode="numeric" autocomplete="current-password"
-                            minlength="4" maxlength="12"
-                            placeholder="أدخل الرقم السري">
+                            minlength="4" maxlength="12" placeholder="أدخل الرقم السري">
                         <button class="reveal-button" id="revealPin" type="button"
                             aria-label="إظهار الرقم السري">◉</button>
                     </div>
@@ -156,63 +166,131 @@
                 </aside>
             </div>
 
-            <section class="admin-panel card hidden" id="adminPanel">
+            <section class="admin-summary-card card hidden" id="adminSummaryCard">
                 <div class="section-heading">
                     <div>
                         <h2>إدارة قاعدة البيانات</h2>
-                        <p>إضافة عميل والبحث في العملاء والعمليات من قاعدة PostgreSQL الحالية</p>
+                        <p>ملخص سريع لقاعدة العملاء. افتح الصفحة المخصصة للتفاصيل والتعديل.</p>
+                    </div>
+                    <button class="secondary-button compact" id="openAdminPage" type="button">فتح إدارة قاعدة البيانات</button>
+                </div>
+                <div class="summary-grid">
+                    <div>
+                        <span>عدد العملاء</span>
+                        <strong id="dashboardClientCount">0</strong>
+                    </div>
+                    <div>
+                        <span>مجموع الأرصدة</span>
+                        <strong><span id="dashboardTotalBalance">0.00</span> د.أ</strong>
+                    </div>
+                    <div>
+                        <span>آخر تحديث</span>
+                        <strong id="dashboardLastUpdate">غير متوفر</strong>
                     </div>
                 </div>
+            </section>
+        </section>
 
-                <div class="admin-grid">
-                    <form class="admin-form" id="addClientForm" novalidate>
-                        <h3>إضافة عميل</h3>
+        <section class="admin-view hidden" id="adminView">
+            <div class="admin-hero">
+                <div>
+                    <span class="eyebrow">Admin Database</span>
+                    <h1>إدارة قاعدة البيانات</h1>
+                    <p>إدارة العملاء وسجلاتهم الآمنة من PostgreSQL بدون عرض أي بيانات حساسة.</p>
+                </div>
+                <div class="admin-actions">
+                    <button class="secondary-button" id="refreshAdminClients" type="button">تحديث</button>
+                    <button class="primary-button fit" id="addClientButton" type="button">+ إضافة عميل</button>
+                </div>
+            </div>
 
-                        <label for="newAccountNumber">رقم الحساب</label>
-                        <input id="newAccountNumber" type="text" inputmode="numeric" maxlength="32" placeholder="مثال: 3003">
+            <div class="admin-stats">
+                <article class="stat-card card">
+                    <span>إجمالي العملاء</span>
+                    <strong id="adminTotalClients">0</strong>
+                </article>
+                <article class="stat-card card">
+                    <span>مجموع الأرصدة</span>
+                    <strong><span id="adminTotalBalance">0.00</span> د.أ</strong>
+                </article>
+                <article class="stat-card card">
+                    <span>آخر تحديث</span>
+                    <strong id="adminLastUpdate">غير متوفر</strong>
+                </article>
+            </div>
 
-                        <label for="newClientName">اسم العميل</label>
-                        <input id="newClientName" type="text" maxlength="160" placeholder="اسم العميل">
-
-                        <label for="newClientPhone">رقم الهاتف</label>
-                        <input id="newClientPhone" type="text" maxlength="32" placeholder="0790000000">
-
-                        <label for="newClientPin">الرقم السري</label>
-                        <input id="newClientPin" type="password" inputmode="numeric" minlength="4" maxlength="12" placeholder="4 إلى 12 أرقام">
-
-                        <label for="newClientBalance">الرصيد الافتتاحي</label>
-                        <input id="newClientBalance" type="number" min="0" max="1000000" step="1" value="0">
-
-                        <p class="form-error" id="addClientError" role="alert"></p>
-                        <button class="primary-button" type="submit">إضافة العميل</button>
-                    </form>
-
-                    <div class="database-viewer">
-                        <form class="search-form" id="databaseSearchForm">
-                            <label for="databaseSearch">البحث في قاعدة البيانات</label>
-                            <div class="search-row">
-                                <input id="databaseSearch" type="search" placeholder="رقم حساب، اسم، أو هاتف">
-                                <button class="primary-button" type="submit">بحث</button>
-                            </div>
-                        </form>
-
-                        <div class="viewer-columns">
-                            <section>
-                                <h3>العملاء</h3>
-                                <div class="result-list" id="clientResults">
-                                    <div class="empty-state">ابدأ البحث لعرض العملاء</div>
-                                </div>
-                            </section>
-
-                            <section>
-                                <h3>آخر العمليات</h3>
-                                <div class="result-list" id="transactionResults">
-                                    <div class="empty-state">ابدأ البحث لعرض العمليات</div>
-                                </div>
-                            </section>
+            <section class="admin-workspace">
+                <div class="clients-panel card">
+                    <div class="section-heading">
+                        <div>
+                            <h2>العملاء</h2>
+                            <p>بحث، فلترة، تعديل، وحذف آمن للعميل.</p>
                         </div>
                     </div>
+
+                    <form class="admin-filters" id="adminFiltersForm">
+                        <div class="filter-field">
+                            <label for="adminSearch">بحث</label>
+                            <input id="adminSearch" type="search" placeholder="رقم حساب، اسم، أو هاتف">
+                        </div>
+
+                        <div class="filter-field">
+                            <label for="minBalanceFilter">أقل رصيد</label>
+                            <input id="minBalanceFilter" type="number" min="0" max="1000000" step="1" placeholder="0">
+                        </div>
+
+                        <div class="filter-field">
+                            <label for="maxBalanceFilter">أعلى رصيد</label>
+                            <input id="maxBalanceFilter" type="number" min="0" max="1000000" step="1" placeholder="1000000">
+                        </div>
+
+                        <div class="filter-field">
+                            <label for="adminPageSize">عدد الصفوف</label>
+                            <select id="adminPageSize">
+                                <option value="10">10</option>
+                                <option value="25">25</option>
+                                <option value="50">50</option>
+                            </select>
+                        </div>
+
+                        <button class="secondary-button" type="submit">تطبيق الفلاتر</button>
+                    </form>
+
+                    <p class="form-error" id="adminError" role="alert"></p>
+
+                    <div class="table-wrap">
+                        <table class="clients-table">
+                            <thead>
+                                <tr>
+                                    <th>Account Number</th>
+                                    <th>Name</th>
+                                    <th>Phone</th>
+                                    <th>Balance</th>
+                                    <th>Created Date</th>
+                                    <th>Status</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="adminClientsTable">
+                                <tr>
+                                    <td colspan="7">جاري تحميل العملاء...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div class="pagination-bar">
+                        <button class="secondary-button compact" id="previousAdminPage" type="button">السابق</button>
+                        <span id="adminPaginationInfo">صفحة 1 من 1</span>
+                        <button class="secondary-button compact" id="nextAdminPage" type="button">التالي</button>
+                    </div>
                 </div>
+
+                <aside class="client-details card" id="clientDetails">
+                    <span class="eyebrow">Client Details</span>
+                    <h2>تفاصيل العميل</h2>
+                    <div id="clientDetailsBody" class="empty-state">اختر عميلاً من الجدول لعرض التفاصيل.</div>
+                </aside>
             </section>
         </section>
     </main>
@@ -232,6 +310,59 @@
                 <p class="form-error" id="transactionError" role="alert"></p>
                 <button class="primary-button" id="confirmTransaction" type="submit">تأكيد العملية</button>
             </form>
+        </section>
+    </div>
+
+    <div class="modal-backdrop hidden" id="clientModalBackdrop">
+        <section class="client-modal card" role="dialog" aria-modal="true" aria-labelledby="clientModalTitle">
+            <button class="close-button" id="closeClientModal" type="button" aria-label="إغلاق">×</button>
+            <h2 id="clientModalTitle">إضافة عميل جديد</h2>
+            <p id="clientModalDescription">أدخل بيانات العميل الآمنة. لن يتم حفظ PIN كنص خام.</p>
+
+            <form class="client-form" id="clientForm" novalidate>
+                <label for="clientAccountNumber">Account Number</label>
+                <input id="clientAccountNumber" type="text" inputmode="numeric" maxlength="32" placeholder="مثال: 3003">
+
+                <div class="pin-fields" id="clientPinFields">
+                    <label for="clientPin">PIN</label>
+                    <input id="clientPin" type="password" inputmode="numeric" minlength="4" maxlength="12"
+                        placeholder="4 إلى 12 أرقام">
+
+                    <label for="clientConfirmPin">Confirm PIN</label>
+                    <input id="clientConfirmPin" type="password" inputmode="numeric" minlength="4" maxlength="12"
+                        placeholder="أعد إدخال الرقم السري">
+                </div>
+
+                <label for="clientFullName">Full Name</label>
+                <input id="clientFullName" type="text" maxlength="160" placeholder="الاسم الكامل">
+
+                <label for="clientPhone">Phone</label>
+                <input id="clientPhone" type="text" maxlength="32" placeholder="0790000000">
+
+                <label for="clientBalance">Initial Balance</label>
+                <input id="clientBalance" type="number" min="0" max="1000000" step="1" value="0">
+
+                <p class="form-error" id="clientFormError" role="alert"></p>
+                <div class="modal-actions">
+                    <button class="secondary-button" id="cancelClientForm" type="button">إلغاء</button>
+                    <button class="primary-button fit" id="saveClientButton" type="submit">حفظ</button>
+                </div>
+            </form>
+        </section>
+    </div>
+
+    <div class="modal-backdrop hidden" id="deleteModalBackdrop">
+        <section class="delete-modal card" role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle">
+            <button class="close-button" id="closeDeleteModal" type="button" aria-label="إغلاق">×</button>
+            <div class="danger-icon">!</div>
+            <h2 id="deleteModalTitle">تأكيد حذف العميل</h2>
+            <p id="deleteModalText">هل أنت متأكد من حذف هذا العميل؟</p>
+            <p class="delete-warning">سيتم تعطيل الحساب وإخفاؤه من الإدارة وتسجيل خروجه من كل الجلسات.</p>
+            <p class="form-error" id="deleteClientError" role="alert"></p>
+            <div class="modal-actions">
+                <button class="secondary-button" id="cancelDeleteClient" type="button">إلغاء</button>
+                <button class="danger-button" id="confirmDeleteClient" type="button">حذف</button>
+            </div>
         </section>
     </div>
 
